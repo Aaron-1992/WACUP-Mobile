@@ -1,0 +1,55 @@
+MSBuild version 18.13.1-1.26561.2+ed0dd0e9b for .NET Framework
+
+  1>Checking Build System
+  Building Custom Rule D:/a/WACUP-Mobile/WACUP-Mobile/tools/nes8bit/cpp/CMakeLists.txt
+  midi.cpp
+  converter.cpp
+C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Tools\MSVC\14.52.37025\include\tuple(135,47): warning C4267: 'initializing': conversion from 'size_t' to '_Ty', possible loss of data [D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\build\chip8bit_core.vcxproj]
+C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Tools\MSVC\14.52.37025\include\tuple(135,47): warning C4267:         with [D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\build\chip8bit_core.vcxproj]
+C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Tools\MSVC\14.52.37025\include\tuple(135,47): warning C4267:         [ [D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\build\chip8bit_core.vcxproj]
+C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Tools\MSVC\14.52.37025\include\tuple(135,47): warning C4267:             _Ty=int [D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\build\chip8bit_core.vcxproj]
+C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Tools\MSVC\14.52.37025\include\tuple(135,47): warning C4267:         ] [D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\build\chip8bit_core.vcxproj]
+  (compiling source file '../src/midi.cpp')
+      C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Tools\MSVC\14.52.37025\include\tuple(135,47):
+      the template instantiation context (the oldest one first) is
+          D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\src\midi.cpp(280,30):
+          see reference to function template instantiation or specialization 'std::tuple<int,int,int>::tuple<size_t&,const int&,const int&,0>(_This2,const int &,const int &) noexcept' being compiled
+          with
+          [
+              _This2=size_t &
+          ]
+              D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\src\midi.cpp(280,30):
+              see the first reference to 'std::tuple<int,int,int>::tuple' in 'chip8bit::parse_midi'
+          C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Tools\MSVC\14.52.37025\include\tuple(362,16):
+          see reference to function template instantiation or specialization 'std::tuple<int,int,int>::tuple<std::_Exact_args_t,size_t&,const int&,const int&,0>(_Tag,_This2,const int &,const int &)' being compiled
+          with
+          [
+              _Tag=std::_Exact_args_t,
+              _This2=size_t &
+          ]
+          C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Tools\MSVC\14.52.37025\include\tuple(314,102):
+          see reference to function template instantiation or specialization 'std::_Tuple_val<_This>::_Tuple_val<size_t&>(_Other)' being compiled
+          with
+          [
+              _This=int,
+              _Other=size_t &
+          ]
+  
+D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\src\converter.cpp(104,26): error C2589: '(': illegal token on right side of '::' [D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\build\chip8bit_core.vcxproj]
+D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\src\converter.cpp(302,25): error C2589: '(': illegal token on right side of '::' [D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\build\chip8bit_core.vcxproj]
+D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\src\converter.cpp(345,49): error C2589: '(': illegal token on right side of '::' [D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\build\chip8bit_core.vcxproj]
+D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\src\converter.cpp(353,30): error C2589: '(': illegal token on right side of '::' [D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\build\chip8bit_core.vcxproj]
+D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\src\converter.cpp(356,40): error C2589: '(': illegal token on right side of '::' [D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\build\chip8bit_core.vcxproj]
+D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\src\converter.cpp(360,45): error C2589: '(': illegal token on right side of '::' [D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\build\chip8bit_core.vcxproj]
+D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\src\converter.cpp(361,47): error C2589: '(': illegal token on right side of '::' [D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\build\chip8bit_core.vcxproj]
+D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\src\converter.cpp(362,44): error C2589: '(': illegal token on right side of '::' [D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\build\chip8bit_core.vcxproj]
+D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\src\converter.cpp(363,45): error C2589: '(': illegal token on right side of '::' [D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\build\chip8bit_core.vcxproj]
+D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\src\converter.cpp(365,51): error C2589: '(': illegal token on right side of '::' [D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\build\chip8bit_core.vcxproj]
+D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\src\converter.cpp(366,52): error C2589: '(': illegal token on right side of '::' [D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\build\chip8bit_core.vcxproj]
+D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\src\converter.cpp(367,33): error C2589: '(': illegal token on right side of '::' [D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\build\chip8bit_core.vcxproj]
+D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\src\converter.cpp(378,53): error C2589: '(': illegal token on right side of '::' [D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\build\chip8bit_core.vcxproj]
+D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\src\converter.cpp(379,39): error C2589: '(': illegal token on right side of '::' [D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\build\chip8bit_core.vcxproj]
+D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\src\converter.cpp(491,31): error C2589: '(': illegal token on right side of '::' [D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\build\chip8bit_core.vcxproj]
+D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\src\converter.cpp(593,36): error C2589: '(': illegal token on right side of '::' [D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\build\chip8bit_core.vcxproj]
+  Generating Code...
+
