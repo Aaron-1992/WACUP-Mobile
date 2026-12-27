@@ -189,7 +189,17 @@ jobs:
       - name: Configure the native C++ build
         run: cmake -S . -B build -A x64
       - name: Compile the standalone native application
-        run: cmake --build build --config Release
+        run: |
+          $output = cmake --build build --config Release 2>&1 | Out-String
+          $output | Tee-Object -FilePath native-build.log
+          if ($LASTEXITCODE -ne 0) { throw "native C++ compilation failed" }
+      - name: Upload the native compiler log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chip8bit-native-build-logs
+          path: tools/nes8bit/cpp/native-build.log
+          if-no-files-found: warn
       - name: Run the native core regressions
         run: ctest --test-dir build -C Release --output-on-failure
       - name: Smoke test the native Windows CLI
