@@ -277,7 +277,7 @@ Song parse_midi(const std::vector<std::uint8_t>& data,
             if (event.payload.size() < 2) continue;
             const int pitch = event.payload[0];
             const int velocity = event.payload[1];
-            const NoteKey key(track_index, channel, pitch);
+            const NoteKey key(static_cast<int>(track_index), channel, pitch);
             if (kind == 0x90 && velocity > 0) {
                 active[key].push_back(ActiveNote{event.tick, pitch, velocity,
                                                  programs[channel]});
