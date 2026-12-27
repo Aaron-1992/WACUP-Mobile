@@ -1,0 +1,27 @@
+MSBuild version 18.13.1-1.26561.2+ed0dd0e9b for .NET Framework
+
+  1>Checking Build System
+  Building Custom Rule D:/a/WACUP-Mobile/WACUP-Mobile/tools/nes8bit/cpp/CMakeLists.txt
+  midi.cpp
+  converter.cpp
+  Generating Code...
+  chip8bit_core.vcxproj -> D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\build\Release\chip8bit_core.lib
+  Building Custom Rule D:/a/WACUP-Mobile/WACUP-Mobile/tools/nes8bit/cpp/CMakeLists.txt
+  tests.cpp
+  chip8bit_core_tests.vcxproj -> D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\build\Release\chip8bit_core_tests.exe
+  Building Custom Rule D:/a/WACUP-Mobile/WACUP-Mobile/tools/nes8bit/cpp/CMakeLists.txt
+  main.cpp
+  cli.cpp
+  ui_win32.cpp
+  Generating Code...
+D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\src\ui_win32.cpp(373,26): warning C4267: 'initializing': conversion from 'size_t' to 'int', possible loss of data [D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\build\chip8bit_native.vcxproj]
+D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\src\ui_win32.cpp(373,26): warning C4267: 'initializing': conversion from 'size_t' to 'const int', possible loss of data [D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\build\chip8bit_native.vcxproj]
+D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\src\ui_win32.cpp(526,28): error C2664: 'HCURSOR LoadCursorW(HINSTANCE,LPCWSTR)': cannot convert argument 2 from 'LPSTR' to 'LPCWSTR' [D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\build\chip8bit_native.vcxproj]
+      D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\src\ui_win32.cpp(526,49):
+      Types pointed to are unrelated; conversion requires reinterpret_cast, C-style cast or parenthesized function-style cast
+      C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\winuser.h(10723,1):
+      see declaration of 'LoadCursorW'
+      D:\a\WACUP-Mobile\WACUP-Mobile\tools\nes8bit\cpp\src\ui_win32.cpp(526,28):
+      while trying to match the argument list '(nullptr, LPSTR)'
+  
+
