@@ -137,11 +137,15 @@ public final class MusicEngine {
     // ------------------------------------------------------------------ queue
 
     public void setQueue(List<Track> tracks, int startIndex) {
+        // Several callers pass playlist.tracks itself (notably after removing a
+        // row). Take the snapshot before clearing the live list, otherwise the
+        // clear also erases the input and the whole remaining queue disappears.
+        final List<Track> replacement = new ArrayList<>(tracks);
         playlist.clear();
-        playlist.addAll(tracks);
+        playlist.addAll(replacement);
 
-        List<MediaItem> items = new ArrayList<>(tracks.size());
-        for (Track t : tracks) {
+        List<MediaItem> items = new ArrayList<>(replacement.size());
+        for (Track t : replacement) {
             items.add(new MediaItem.Builder()
                     .setUri(Uri.fromFile(t.file))
                     .setMediaMetadata(new androidx.media3.common.MediaMetadata.Builder()

@@ -79,6 +79,20 @@ class RenderOptions:
     limit: bool = True          # tame the transients instead of the whole mix
     compress: bool = True       # gentle bus compression: even, not squashed
     drum_kit: Optional[object] = None   # a samples.Kit; None means the built-in one
+    cancel_event: Optional[object] = None  # threading.Event used by the window
+
+
+class Cancelled(Exception):
+    """The window asked for this render to stop."""
+
+
+def _check_event(event) -> None:
+    if event is not None and event.is_set():
+        raise Cancelled()
+
+
+def _check_cancelled(options: RenderOptions) -> None:
+    _check_event(getattr(options, "cancel_event", None))
 
 
 def note_frequency(pitch: float) -> float:
@@ -196,7 +210,7 @@ def _vibrato(note: Note, seconds: float, enabled: bool,
 # ----------------------------------------------------------------- oscillators
 
 def _emit_pulse(buf, a: int, b: int, note: Note, rate: int, gain: float,
-                vibrato: bool, levels: int = 15) -> None:
+                vibrato: bool, levels: int = 15, cancel_event=None) -> None:
     """Square wave with an accumulating phase.
 
     The phase has to be carried from run to run: recomputing it from the sample
@@ -208,7 +222,11 @@ def _emit_pulse(buf, a: int, b: int, note: Note, rate: int, gain: float,
     duty = min(0.875, max(0.125, note.duty))
     pos = float(a)
     phase = 0.0
+    checks = 0
     while pos < b:
+        if cancel_event is not None and checks % 64 == 0:
+            _check_event(cancel_event)
+        checks += 1
         elapsed = (pos - a) / rate
         frequency = base * _vibrato(note, elapsed, vibrato)
         period = rate / max(1e-6, frequency)
@@ -228,13 +246,18 @@ def _emit_pulse(buf, a: int, b: int, note: Note, rate: int, gain: float,
 
 
 def _emit_steps(buf, a: int, b: int, note: Note, steps: List[float], rate: int,
-                gain: float, vibrato: bool, levels: int = 15) -> None:
+                gain: float, vibrato: bool, levels: int = 15,
+                cancel_event=None) -> None:
     """Stepped (wavetable / triangle / saw) oscillator, one step per hardware tick."""
     base = note_frequency(note.pitch + note.bend)
     count = len(steps)
     pos = float(a)
     index = 0
+    checks = 0
     while pos < b:
+        if cancel_event is not None and checks % 64 == 0:
+            _check_event(cancel_event)
+        checks += 1
         elapsed = (pos - a) / rate
         frequency = base * _vibrato(note, elapsed, vibrato)
         clock = rate / max(1e-6, frequency * count)
@@ -246,7 +269,7 @@ def _emit_steps(buf, a: int, b: int, note: Note, steps: List[float], rate: int,
 
 
 def _emit_huc(buf, a: int, b: int, note: Note, rate: int, gain: float,
-              vibrato: bool) -> None:
+              vibrato: bool, cancel_event=None) -> None:
     """A HuC6280 channel: 32-step wave RAM, 5-bit volume, software sweep.
 
     The wave comes from the note, not from the chip: a converter that loaded the
@@ -254,7 +277,7 @@ def _emit_huc(buf, a: int, b: int, note: Note, rate: int, gain: float,
     has that the NES does not.
     """
     _emit_steps(buf, a, b, note, waves.level(note.wave), rate, gain, vibrato,
-                levels=HUC_LEVELS)
+                levels=HUC_LEVELS, cancel_event=cancel_event)
 
 
 def _triangle() -> List[float]:
@@ -274,7 +297,8 @@ PSG_STEPS = [1.0] * 4 + [-1.0] * 4
 HUC_LEVELS = 31           # the PC Engine's volume register is 5-bit
 
 
-def _emit_noise(buf, a: int, b: int, note: Note, rate: int, gain: float) -> None:
+def _emit_noise(buf, a: int, b: int, note: Note, rate: int, gain: float,
+                cancel_event=None) -> None:
     index = max(0, min(len(NOISE_PERIODS) - 1, note.noise_period))
     period = float(NOISE_PERIODS[index])
     samples_per_step = max(1.0, rate / (APU_CLOCK / period))
@@ -283,7 +307,11 @@ def _emit_noise(buf, a: int, b: int, note: Note, rate: int, gain: float) -> None
     # not bit-identical (they were: 1, 2, 3, ... machine gun)
     lfsr = (0x7F & int(_hit_variation(note) * 127.0)) | 1
     pos = float(a)
+    checks = 0
     while pos < b:
+        if cancel_event is not None and checks % 16 == 0:
+            _check_event(cancel_event)
+        checks += 1
         for _ in range(int(max(1, min(MAX_RUN * 4, round(samples_per_step))))):
             if short:
                 bit = ((lfsr >> 6) ^ (lfsr >> 8)) & 1
@@ -310,7 +338,7 @@ def _hit_variation(note: Note) -> float:
 
 
 def _emit_sample(buf, a: int, b: int, note: Note, rate: int, gain: float,
-                 kit=None) -> None:
+                 kit=None, cancel_event=None) -> None:
     """Play a kit piece, resampled from the kit's own rate.
 
     ``kit`` is a ``samples.Kit``: the game's own percussion when the file brought a
@@ -326,6 +354,8 @@ def _emit_sample(buf, a: int, b: int, note: Note, rate: int, gain: float,
     length = min(b - a, int(len(piece) / step))
     position = 0.0
     for index in range(length):
+        if cancel_event is not None and index % 4096 == 0:
+            _check_event(cancel_event)
         sample_index = int(position)
         fraction = position - sample_index
         value = piece[sample_index]
@@ -342,12 +372,14 @@ def _emit_sample(buf, a: int, b: int, note: Note, rate: int, gain: float,
 
 def render_channel(notes: List[Note], spec, options: RenderOptions,
                    total_samples: int) -> List[float]:
+    _check_cancelled(options)
     buf = [0.0] * total_samples
     gain = KIND_GAIN.get(spec.kind, 0.5)
     rate = options.rate
     vibrato = options.vibrato
 
     for note in notes:
+        _check_cancelled(options)
         note_gain = gain * ROLE_GAIN.get(note.role, 0.7)
         a = int(round(note.start * rate))
         b = int(round(note.end() * rate))
@@ -360,7 +392,7 @@ def render_channel(notes: List[Note], spec, options: RenderOptions,
 
         if percussion and options.sampled_drums:
             _emit_sample(buf, a, b, note, rate, note_gain * 1.55,
-                         options.drum_kit)
+                         options.drum_kit, cancel_event=options.cancel_event)
             continue
 
         frequency = note_frequency(note.pitch + note.bend)
@@ -368,26 +400,35 @@ def render_channel(notes: List[Note], spec, options: RenderOptions,
             continue
 
         if spec.kind == "pulse":
-            _emit_pulse(buf, a, b, note, rate, note_gain, vibrato)
+            _emit_pulse(buf, a, b, note, rate, note_gain, vibrato,
+                        cancel_event=options.cancel_event)
         elif spec.kind == "triangle":
-            _emit_steps(buf, a, b, note, TRIANGLE_STEPS, rate, note_gain, vibrato)
+            _emit_steps(buf, a, b, note, TRIANGLE_STEPS, rate, note_gain, vibrato,
+                        cancel_event=options.cancel_event)
         elif spec.kind == "saw":
-            _emit_steps(buf, a, b, note, SAW_STEPS, rate, note_gain, vibrato)
+            _emit_steps(buf, a, b, note, SAW_STEPS, rate, note_gain, vibrato,
+                        cancel_event=options.cancel_event)
         elif spec.kind == "fds":
-            _emit_steps(buf, a, b, note, FDS_STEPS, rate, note_gain, vibrato)
+            _emit_steps(buf, a, b, note, FDS_STEPS, rate, note_gain, vibrato,
+                        cancel_event=options.cancel_event)
         elif spec.kind == "wavetable":
-            _emit_steps(buf, a, b, note, WAVETABLE_STEPS, rate, note_gain, vibrato)
+            _emit_steps(buf, a, b, note, WAVETABLE_STEPS, rate, note_gain, vibrato,
+                        cancel_event=options.cancel_event)
         elif spec.kind == "psg":
-            _emit_steps(buf, a, b, note, PSG_STEPS, rate, note_gain, vibrato)
+            _emit_steps(buf, a, b, note, PSG_STEPS, rate, note_gain, vibrato,
+                        cancel_event=options.cancel_event)
         elif spec.kind == "noise" or (percussion and spec.noise_capable):
             # a drum on a PC Engine channel: channel 2 is the noise channel on
             # that console, and with sampled drums off it falls back to the LFSR
-            _emit_noise(buf, a, b, note, rate, note_gain)
+            _emit_noise(buf, a, b, note, rate, note_gain,
+                        cancel_event=options.cancel_event)
         elif spec.kind == "huc":
-            _emit_huc(buf, a, b, note, rate, note_gain, vibrato)
+            _emit_huc(buf, a, b, note, rate, note_gain, vibrato,
+                      cancel_event=options.cancel_event)
         elif spec.kind == "dmc":
             # a melodic note on the delta channel: play the hit's own pitch
-            _emit_sample(buf, a, b, note, rate, note_gain, options.drum_kit)
+            _emit_sample(buf, a, b, note, rate, note_gain, options.drum_kit,
+                         cancel_event=options.cancel_event)
     return buf
 
 
@@ -415,13 +456,16 @@ def _curve(value: float, nonlinear: bool) -> float:
     return max(-1.0, min(1.0, value))
 
 
-def _polish(master: List[float], rate: int, lowpass: bool) -> List[float]:
+def _polish(master: List[float], rate: int, lowpass: bool,
+            cancel_event=None) -> List[float]:
     """Gentle low-pass, then DC blocking. Small steps, big difference."""
     if lowpass:
         alpha = (2 * math.pi * LOWPASS_HZ / rate)
         alpha = alpha / (alpha + 1.0)
         previous = 0.0
         for index in range(len(master)):
+            if cancel_event is not None and index % 4096 == 0:
+                _check_event(cancel_event)
             previous += alpha * (master[index] - previous)
             master[index] = previous
 
@@ -429,6 +473,8 @@ def _polish(master: List[float], rate: int, lowpass: bool) -> List[float]:
     previous_in = 0.0
     previous_out = 0.0
     for index in range(len(master)):
+        if cancel_event is not None and index % 4096 == 0:
+            _check_event(cancel_event)
         value = master[index]
         out = value - previous_in + 0.9955 * previous_out
         previous_in = value
@@ -442,6 +488,7 @@ def render(notes: List[Note], channels, options: RenderOptions,
     """Returns (pcm_bytes, stems_per_channel, duration_seconds)."""
     if not notes:
         return b"", {}, 0.0
+    _check_cancelled(options)
 
     duration = max(n.end() for n in notes) + 0.05
     if options.max_seconds:
@@ -455,6 +502,7 @@ def render(notes: List[Note], channels, options: RenderOptions,
 
     stems: Dict[str, List[float]] = {}
     for channel_id, channel_notes in grouped.items():
+        _check_cancelled(options)
         try:
             spec = channel_by_id(channels, channel_id)
         except KeyError:
@@ -481,6 +529,8 @@ def render(notes: List[Note], channels, options: RenderOptions,
             left_gain *= gain
             right_gain *= gain
             for index, value in enumerate(buf):
+                if options.cancel_event is not None and index % 4096 == 0:
+                    _check_event(options.cancel_event)
                 left[index] += value * left_gain
                 right[index] += value * right_gain
         mixdown: List[List[float]] = [left, right]
@@ -490,14 +540,20 @@ def render(notes: List[Note], channels, options: RenderOptions,
             gain = gains.get(channel_id, 1.0)
             if abs(gain - 1.0) < 1e-3:
                 for index, value in enumerate(buf):
+                    if options.cancel_event is not None and index % 4096 == 0:
+                        _check_event(options.cancel_event)
                     master[index] += value
             else:
                 for index, value in enumerate(buf):
+                    if options.cancel_event is not None and index % 4096 == 0:
+                        _check_event(options.cancel_event)
                     master[index] += value * gain
         mixdown = [master]
 
     for channel in mixdown:
-        _polish(channel, options.rate, options.lowpass)
+        _check_cancelled(options)
+        _polish(channel, options.rate, options.lowpass,
+                cancel_event=options.cancel_event)
 
     # Give the effect chain a known level to work at, so its settings mean the
     # same thing for a quiet tune and a loud one. One scale for every channel:
@@ -559,13 +615,18 @@ def render(notes: List[Note], channels, options: RenderOptions,
                                                      int(round(shaped * 32767.0)))))
         return bytes([max(0, min(255, int(round((shaped * 0.5 + 0.5) * 255.0))))])
 
+    _check_cancelled(options)
     if len(mixdown) == 2:
         left, right = mixdown
         for index in range(total):
+            if options.cancel_event is not None and index % 4096 == 0:
+                _check_event(options.cancel_event)
             frames += encode(left[index])
             frames += encode(right[index])
     else:
-        for value in mixdown[0]:
+        for index, value in enumerate(mixdown[0]):
+            if options.cancel_event is not None and index % 4096 == 0:
+                _check_event(options.cancel_event)
             frames += encode(value)
 
     return bytes(frames), stems, duration

@@ -3,8 +3,9 @@
 One native window, one look. It is laid out like a tracker — a strip of live
 numbers, a toolbar, the pattern page as the biggest thing on the desk, the chips
 and the files down the right — and it is painted dark: near-black panels, single
-hairline borders, one mint accent, monospaced text everywhere. There is no skin
-switch and there are no bevels; that Windows 95 face is gone for good.
+hairline borders, one mint accent, crisp monospaced pixel text and small bitmap
+icons everywhere. There is no skin switch and there are no bevels; that Windows
+95 face is gone for good.
 
 The big pattern page is built from the arrangement that really went to the chips:
 one column per console voice, note / instrument / volume in hex, row numbers down
@@ -27,6 +28,7 @@ from typing import Dict, List, Optional
 import pygame
 
 from . import chips, convert, dialogs, demo, gm, importers, theme, waves as waves_module
+from .pixel import PixelFont
 
 WIDTH, HEIGHT = 1200, 830
 MIN_WIDTH, MIN_HEIGHT = 1000, 740
@@ -86,14 +88,14 @@ def _font_path(names, bold=False):
 
 
 def _font(theme_obj: theme.Theme, size: int, bold: bool = False):
-    return pygame.font.Font(_font_path(theme_obj.fonts(), bold=bold), size)
+    return PixelFont(_font_path(theme_obj.fonts(), bold=bold), size, bold=bold)
 
 
 def _font_mono(size: int, bold: bool = False):
     """A monospaced font, so tracker columns line up like they should."""
-    return pygame.font.Font(
+    return PixelFont(
         _font_path(("DejaVu Sans Mono", "Liberation Mono", "Consolas",
-                    "Courier New", "Courier"), bold=bold), size)
+                    "Courier New", "Courier"), bold=bold), size, bold=bold)
 
 
 def _kit_hint(source: str) -> str:
@@ -145,6 +147,7 @@ def _fit(font, text: str, width: int) -> str:
 
 
 DS_EXTENSIONS = (".nds", ".sdat", ".sseq")
+ROM_EXTENSIONS = (".nes", ".nsf", ".gen", ".md", ".bin")
 
 
 class QueueItem:
@@ -167,7 +170,8 @@ class QueueItem:
         self.catalogue_reading = False
 
     def is_archive(self) -> bool:
-        return os.path.splitext(self.path)[1].lower() in DS_EXTENSIONS
+        extension = os.path.splitext(self.path)[1].lower()
+        return extension in DS_EXTENSIONS or extension in ROM_EXTENSIONS
 
     def song(self) -> str:
         """The song this row converts: what was picked, or the archive's own."""
@@ -198,7 +202,8 @@ class QueueItem:
 
 
 READABLE = (".mid", ".midi", ".rmi", ".kar", ".vgm", ".vgz", ".gym",
-            ".nds", ".sdat", ".sseq", ".zip")
+            ".nds", ".sdat", ".sseq", ".nes", ".nsf", ".gen", ".md", ".bin",
+            ".zip")
 
 
 class App:
@@ -207,6 +212,9 @@ class App:
         pygame.init()
         pygame.display.set_caption("chip8bit — NES / 8-bit transcoder")
         self.screen = pygame.display.set_mode((WIDTH, HEIGHT), pygame.RESIZABLE)
+        self.windowed_size = (WIDTH, HEIGHT)
+        self.fullscreen = False
+        self._resize_guard = 0.0
         self.clock = pygame.time.Clock()
 
         self.settings_path = settings_path or self._default_settings_path()
@@ -224,9 +232,11 @@ class App:
         self.convert_started = 0.0
         self.messages: queue.Queue = queue.Queue()
         self.busy = False
+        self._cancel_event = threading.Event()
+        self._worker = None
         self.progress = 0.0
         self.progress_label = ""
-        self.status = "Drop MIDI / VGM / GYM files on the window, or press ADD MUSIC"
+        self.status = ("Drop music on the window or press ADD MUSIC — F11 fullscreen")
         self.status_error = False
 
         self.hits: List[tuple] = []
@@ -371,7 +381,7 @@ class App:
             self.status_error = False
             return
         if os.path.splitext(path)[1].lower() not in READABLE:
-            self.status = ("Can't read %s — MIDI, VGM, GYM, a DS ROM or a .zip "
+            self.status = ("Can't read %s — MIDI, VGM, GYM, DS/NES/Genesis ROM or a .zip "
                            "of those" % os.path.basename(path))
             self.status_error = True
             return
@@ -434,7 +444,7 @@ class App:
             return
         item = self.items[index]
         if not item.is_archive():
-            self.status = "%s is not a DS archive — it has no songs to choose" % item.name
+            self.status = "%s is not a ROM music archive — it has no songs to choose" % item.name
             self.status_error = True
             return
         self.song_window = {"item": item, "selected": 0, "scroll": 0,
@@ -612,7 +622,7 @@ class App:
     # ----------------------------------------------------------------- convert
 
     def start_convert(self) -> None:
-        if self.busy:
+        if not self.running or self.busy:
             return
         pending = [item for item in self.items if item.status != "done"]
         if not pending:
@@ -625,6 +635,7 @@ class App:
             item.stage = ""
             item.error = ""
         self.batch = pending
+        self._cancel_event.clear()
         self.busy = True
         self.progress = 0.0
         self.progress_label = "Starting…"
@@ -633,8 +644,9 @@ class App:
         self.status = "Converting %d file%s…" % (len(pending),
                                                  "" if len(pending) == 1 else "s")
         files = list(pending)
-        threading.Thread(target=self._work, args=(files, self.settings),
-                         daemon=True).start()
+        self._worker = threading.Thread(target=self._work, args=(files, self.settings),
+                                        daemon=True)
+        self._worker.start()
 
     def output_line(self) -> str:
         return os.path.join(self.output_dir, "")
@@ -651,11 +663,17 @@ class App:
     def _work(self, files, settings) -> None:
         output_dir = self.output_dir
         try:
-            os.makedirs(output_dir, exist_ok=True)
-        except OSError:
-            pass
-        try:
+            if self._cancel_event.is_set() or not self.running:
+                return
+            try:
+                os.makedirs(output_dir, exist_ok=True)
+            except OSError:
+                pass
             for index, item in enumerate(files):
+                # A batch is a sequence of files, not a licence to keep writing
+                # after STOP or after the window has gone away.
+                if self._cancel_event.is_set() or not self.running:
+                    break
                 path, name = item.path, item.name
                 self.messages.put(("begin", index))
 
@@ -666,7 +684,8 @@ class App:
                 try:
                     result = convert.convert_file(path, item.settings_for(settings),
                                                   output_dir=output_dir,
-                                                  progress=progress)
+                                                  progress=progress,
+                                                  cancel_event=self._cancel_event)
                 except Exception as error:      # one bad file must not stop the rest
                     result = convert.Result(ok=False, name=name,
                                             error="%s: %s" % (type(error).__name__,
@@ -710,12 +729,16 @@ class App:
                 if 0 <= index < len(self.batch):
                     item = self.batch[index]
                     item.fraction = 1.0
-                    if result.ok:
+                    if result.cancelled:
+                        item.status = "waiting"
+                        item.error = ""
+                    elif result.ok:
                         item.status = "done"
                     else:
                         item.status = "failed"
                         item.error = result.error
-                self.results.insert(0, result)
+                if not result.cancelled:
+                    self.results.insert(0, result)
                 self.drum_hint = _kit_hint(result.drum_source)
                 self.selected_result = 0
                 if not result.ok:
@@ -725,7 +748,10 @@ class App:
                             break
                 self.pattern_row = 0
                 self.pattern_column = 0
-                if result.ok:
+                if result.cancelled:
+                    self.status = "Conversion stopped — no further files will be written"
+                    self.status_error = False
+                elif result.ok:
                     self.status = "Saved %s" % os.path.basename(result.wav_path)
                     if getattr(result, "assets", None):
                         extras = sorted({os.path.splitext(name)[1].upper()
@@ -749,6 +775,15 @@ class App:
         ok = [item for item in batch if item.status == "done"]
         failed = [item for item in batch if item.status == "failed"]
         self.items = [item for item in self.items if item.status != "done"]
+        if self._cancel_event.is_set():
+            for item in self.items:
+                if item.status != "failed":
+                    item.status = "waiting"
+                    item.fraction = 0.0
+            self.status = ("Conversion stopped — %d file%s completed; no further "
+                           "files will be written" % (len(ok), "" if len(ok) == 1 else "s"))
+            self.status_error = False
+            return
         for item in self.items:
             if item.status != "failed":     # keep the failure visible until retried
                 item.status = "waiting"
@@ -775,7 +810,7 @@ class App:
             self.status_error = False
 
     def _written_extras(self) -> List[str]:
-        """The .MID / .SF2 a DS ROM left next to the output, if any."""
+        """The ripped log / MIDI / SoundFont left next to the output, if any."""
         newest = self.results[0] if self.results else None
         names = getattr(newest, "assets", None) or []
         return sorted({os.path.splitext(name)[1].upper() for name in names})
@@ -800,6 +835,10 @@ class App:
             self.status_error = True
 
     def stop(self) -> None:
+        if self.busy:
+            self._cancel_event.set()
+            self.status = "Stopping — no further files will be written"
+            self.status_error = False
         try:
             pygame.mixer.music.stop()
         except Exception:
@@ -831,11 +870,23 @@ class App:
     # ------------------------------------------------------------------ events
 
     def handle_event(self, event) -> None:
+        if event.type == pygame.KEYDOWN and event.key == pygame.K_F11:
+            self.toggle_fullscreen()
+            return
         if event.type == pygame.QUIT:
-            self.running = False
+            self.request_quit()
         elif event.type == pygame.VIDEORESIZE:
+            # SDL emits resize events for its own fullscreen transitions. Do
+            # not feed those back into set_mode and accidentally leave fullscreen.
+            if time.time() < self._resize_guard:
+                return
+            if self.fullscreen:
+                self.screen = pygame.display.get_surface() or self.screen
+                self._dirty = True
+                return
+            self.windowed_size = (max(MIN_WIDTH, event.w), max(MIN_HEIGHT, event.h))
             self.screen = pygame.display.set_mode(
-                (max(MIN_WIDTH, event.w), max(MIN_HEIGHT, event.h)), pygame.RESIZABLE)
+                self.windowed_size, pygame.RESIZABLE)
         elif event.type == pygame.DROPFILE:
             for path in (getattr(event, "files", None) or [event.file]):
                 self.add_path(path)
@@ -880,7 +931,7 @@ class App:
                 if self.playing is not None:
                     self.stop()
                 else:
-                    self.running = False
+                    self.request_quit()
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             self.mouse = event.pos
             # The click goes to the *smallest* control under the pointer, so a
@@ -1326,7 +1377,9 @@ class App:
         t = self.theme
         font = self.fonts["title"]
         parts = (("chip", t.text), ("8", t.accent), ("bit", t.text))
-        x = rect.x
+        theme.pixel_icon(self.screen, pygame.Rect(rect.x, rect.centery - 10, 20, 20),
+                         t, "note", t.accent)
+        x = rect.x + 27
         y = rect.centery - font.get_height() // 2
         for text, colour in parts:
             surface = self._surface("title", text, colour)
@@ -1436,12 +1489,18 @@ class App:
                 self.screen.fill(t.dark, (x + 4, y + 5, 1, height - 10))
                 x += 16
                 continue
-            width = max(80, font.size(label)[0] + 26)
+            icon = {
+                "ADD MUSIC": "add", "DEMO": "demo", "STOP": "stop",
+                "PLAY": "play", "SAVE AS": "save", "FOLDER": "folder",
+            }.get(label)
+            if label and label.startswith("CONVERT"):
+                icon = "convert"
+            width = max(80, font.size(label)[0] + (42 if icon else 26))
             box = pygame.Rect(x, y, width, height)
             hover = enabled and box.collidepoint(self.mouse)
             theme.button(self.screen, box, t, label, font,
                          pressed=(primary and self.busy), enabled=enabled,
-                         primary=primary, hover=hover)
+                         primary=primary, hover=hover, icon=icon)
             self.toolbar_rects.append(box.copy())
             if enabled:
                 self.hits.append((box.copy(), action))
@@ -1512,6 +1571,28 @@ class App:
 
     def request_quit(self) -> None:
         self.running = False
+        self._cancel_event.set()
+        self.stop()
+
+    def toggle_fullscreen(self) -> None:
+        """F11: use the whole Windows desktop, then restore the exact window size."""
+        self._resize_guard = time.time() + 0.25
+        try:
+            if self.fullscreen:
+                self.screen = pygame.display.set_mode(self.windowed_size,
+                                                       pygame.RESIZABLE)
+                self.fullscreen = False
+                self.status = "Windowed — F11 toggles fullscreen"
+            else:
+                self.windowed_size = self.screen.get_size()
+                self.screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+                self.fullscreen = True
+                self.status = "Fullscreen — F11 returns to the window"
+            self.status_error = False
+        except pygame.error as error:
+            self.status = "Fullscreen is not available: %s" % error
+            self.status_error = True
+        self._dirty = True
 
     # ------------------------------------------------------------------- scope
 
@@ -2191,7 +2272,7 @@ class App:
             self._text(view.x + 6, view.y + 6, "drop music here, or ADD",
                        "small", t.pattern_empty)
             self._text(view.x + 6, view.y + 26,
-                       "MIDI · VGM · GYM · NDS · ZIP", "tiny", t.pattern_empty)
+                       "MIDI · VGM · GYM · NDS · NES · GEN · ZIP", "tiny", t.pattern_empty)
         for slot in range(min(visible, len(self.items) - self.scroll_queue)):
             index = slot + self.scroll_queue
             item = self.items[index]
@@ -2214,7 +2295,7 @@ class App:
                        "small", name_colour)
             close_x = row.right - 24
             if archive:
-                # a DS archive holds many songs: say which one, and offer the list
+                # a ROM archive can hold many songs: say which one, and offer the list
                 songs_width = max(52, self.fonts["tiny"].size("SONGS")[0] + 12)
                 songs_button = pygame.Rect(row.right - 24 - songs_width - 4,
                                            row.y + 3, songs_width, row_h - 8)
@@ -2575,6 +2656,12 @@ class App:
                 pygame.display.flip()
             self.clock.tick(FPS)
         self.stop()
+        # A daemon worker can otherwise finish a write after pygame.quit() has
+        # torn down the window. Cancellation is cooperative; join before exit so
+        # no conversion thread is left writing files behind the closed window.
+        worker = self._worker
+        if worker is not None and worker.is_alive():
+            worker.join()
         pygame.quit()
         return 0
 

@@ -30,7 +30,11 @@ def _open(path: str) -> bytes:
 
 
 def read(path: str) -> Song:
-    data = _open(path)
+    return read_bytes(_open(path), path)
+
+
+def read_bytes(data: bytes, path: str = "") -> Song:
+    """Read a GYM already held in memory (also used by the ROM ripper)."""
     song = Song(source_format="gym", source_path=path)
 
     if data[:3] != b"GYM":

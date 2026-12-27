@@ -104,6 +104,7 @@ jobs:
             --hidden-import nescore.importers.vgm `
             --hidden-import nescore.importers.gym `
             --hidden-import nescore.importers.ds `
+            --hidden-import nescore.importers.rom `
             --hidden-import nescore.app `
             chip8bit.py 2>&1 | Tee-Object -FilePath build.log
 
@@ -115,6 +116,7 @@ jobs:
             --hidden-import nescore.importers.vgm `
             --hidden-import nescore.importers.gym `
             --hidden-import nescore.importers.ds `
+            --hidden-import nescore.importers.rom `
             chip8bit.py 2>&1 | Tee-Object -FilePath build-cli.log
 
       - name: Smoke test both executables
@@ -281,10 +283,9 @@ jobs:
             every voice, a toolbar instead of a button grid, and the pattern page with
             note / instrument / volume in hex and row numbers every four channels. The
             three skins are gone — there is one look, it is dark, and nothing switches
-            it. Frames are also cheap now: the pattern rows and the meters are painted
-            once and kept, and the window only repaints when something changed, so a
-            three-minute tune that used to sit at 19 ms a frame stays under 5 ms with
-            no spikes.
+            it. The pattern rows and the meters are painted once and kept, and the
+            window only repaints when something changed; the self-test checks that
+            redraw gate and measures the frames it draws.
 
             **It also says when a conversion is not going to sound like the song.**
             The strip under the toolbar confesses the first thing worth knowing —

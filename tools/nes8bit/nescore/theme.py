@@ -10,11 +10,13 @@ conversion tool that nobody needs. There is one look now:
 * one accent colour (mint) for whatever is switched on, and the pattern area is
   the darkest thing on screen so the music is what the eye lands on;
 * everything monospaced, because every number in this window is a hex value in a
-  column and columns only line up in a mono face.
+  column and columns only line up in a mono face;
+* crisp, non-antialiased lettering and small original bitmap icons, with a warm
+  neutral palette rather than blue panel separators.
 
-All the drawing here is flat: fills, one-pixel lines and text. That is also the
-fast path — no gradients, no per-pixel work, and no font objects built inside a
-draw call (building one costs ~0.1 ms, and the scrollbars alone used to build
+All the drawing here is flat: fills, one-pixel lines and pixel text/icons. That is
+also the fast path — no gradients or smooth text, and no font objects built inside
+a draw call (building one costs ~0.1 ms, and the scrollbars alone used to build
 several every frame).
 """
 
@@ -22,6 +24,8 @@ from dataclasses import dataclass
 from typing import Optional, Tuple
 
 import pygame
+
+from .pixel import pixel_icon
 
 Color = Tuple[int, int, int]
 
@@ -92,47 +96,47 @@ class Theme:
 DARK = Theme(
     key="dark",
     name="Dark",
-    desktop=(12, 14, 18),
-    desk=(12, 14, 18),
-    panel=(22, 25, 31),
-    face=(26, 30, 37),
-    face_alt=(32, 37, 45),
-    hover=(37, 43, 53),
-    selection=(33, 47, 60),
-    light=(52, 58, 70),
-    shadow=(14, 16, 20),
-    dark=(40, 45, 54),
-    text=(208, 216, 228),
-    dim=(120, 130, 145),
-    field=(9, 11, 14),
-    field_text=(205, 214, 226),
-    title_active=(28, 32, 39),
-    title_text=(208, 216, 228),
-    accent=(94, 214, 168),
-    accent_dark=(30, 74, 60),
-    warn=(240, 186, 100),
-    bad=(238, 122, 122),
-    ok=(124, 214, 150),
-    groove=(38, 43, 52),
-    frame=(38, 43, 52),
-    frame_light=(58, 65, 78),
-    pattern_note=(226, 232, 240),
-    pattern_inst=(118, 196, 188),
-    pattern_vol=(216, 178, 110),
-    pattern_empty=(62, 70, 84),
-    pattern_row=(108, 118, 132),
-    pattern_row_beat=(198, 207, 220),
-    pattern_group=(17, 20, 25),
-    pattern_head=(28, 32, 39),
-    playing=(20, 42, 58),
-    playing_text=(150, 226, 250),
-    stripe=(15, 18, 23),
-    cursor=(94, 214, 168),
+    desktop=(10, 12, 13),
+    desk=(10, 12, 13),
+    panel=(23, 26, 27),
+    face=(32, 36, 36),
+    face_alt=(39, 43, 41),
+    hover=(49, 54, 50),
+    selection=(50, 55, 48),
+    light=(78, 84, 77),
+    shadow=(13, 15, 15),
+    dark=(52, 57, 53),
+    text=(224, 228, 213),
+    dim=(142, 150, 137),
+    field=(8, 10, 11),
+    field_text=(216, 222, 205),
+    title_active=(34, 38, 35),
+    title_text=(224, 228, 213),
+    accent=(112, 220, 160),
+    accent_dark=(31, 75, 54),
+    warn=(238, 184, 92),
+    bad=(238, 122, 110),
+    ok=(144, 214, 150),
+    groove=(52, 57, 53),
+    frame=(52, 57, 53),
+    frame_light=(78, 84, 77),
+    pattern_note=(235, 238, 218),
+    pattern_inst=(126, 214, 174),
+    pattern_vol=(224, 184, 104),
+    pattern_empty=(76, 82, 76),
+    pattern_row=(120, 128, 116),
+    pattern_row_beat=(208, 214, 190),
+    pattern_group=(14, 17, 18),
+    pattern_head=(32, 36, 34),
+    playing=(46, 52, 42),
+    playing_text=(244, 220, 142),
+    stripe=(17, 20, 20),
+    cursor=(112, 220, 160),
     title_height=20,
     border=1,
     rounded=0,
     mono=True,
-    smooth=True,
+    smooth=False,
 )
 
 THEMES = {"dark": DARK}
@@ -198,8 +202,9 @@ def field(surface, rect, theme: Theme, color=None) -> None:
 
 def button(surface, rect, theme: Theme, label: str, font,
            pressed: bool = False, enabled: bool = True,
-           primary: bool = False, hover: bool = False) -> None:
-    """A flat button. Primary ones are the accent; the rest are the desk."""
+           primary: bool = False, hover: bool = False,
+           icon: Optional[str] = None) -> None:
+    """A flat pixel button, optionally with a small original bitmap icon."""
     if not enabled:
         face, edge, colour = theme.panel, theme.dark, theme.dim
     elif primary:
@@ -212,15 +217,20 @@ def button(surface, rect, theme: Theme, label: str, font,
         colour = theme.text
     surface.fill(face, rect)
     pygame.draw.rect(surface, edge, rect, 1)
+    if icon:
+        pixel_icon(surface, pygame.Rect(rect.x + 6, rect.centery - 8, 16, 16),
+                   theme, icon, colour)
     if not label:
         return
-    text = font.render(label, theme.smooth, colour)
-    if text.get_width() > rect.width - 8:
-        cut = label[:max(1, int(len(label) * (rect.width - 8) /
+    text_x = rect.x + (28 if icon else 0)
+    text_width = rect.width - (28 if icon else 0)
+    text = font.render(label, False, colour)
+    if text.get_width() > text_width - 8:
+        cut = label[:max(1, int(len(label) * (text_width - 8) /
                                 max(1, text.get_width())))]
-        text = font.render(cut.rstrip(), theme.smooth, colour)
+        text = font.render(cut.rstrip(), False, colour)
     offset = 1 if pressed else 0
-    surface.blit(text, (rect.centerx - text.get_width() // 2 + offset,
+    surface.blit(text, (text_x + (text_width - text.get_width()) // 2 + offset,
                         rect.centery - text.get_height() // 2 + offset))
 
 

@@ -50,6 +50,20 @@ class SampleOptions:
     compress: bool = True
     lowpass: bool = False
     max_seconds: float = 0.0
+    cancel_event: Optional[object] = None  # threading.Event used by the window
+
+
+class Cancelled(Exception):
+    """The window asked for this sampled render to stop."""
+
+
+def _check_event(event) -> None:
+    if event is not None and event.is_set():
+        raise Cancelled()
+
+
+def _check_cancelled(options: SampleOptions) -> None:
+    _check_event(getattr(options, "cancel_event", None))
 
 
 @dataclass
@@ -203,7 +217,8 @@ CUT_FADE = 0.008
 
 def _add_note(left: List[float], right: List[float], note: Note,
               zone: nds.Zone, wave: Optional[dict], rate: int, gain: float,
-              max_seconds: float, cut_at: Optional[float] = None) -> int:
+              max_seconds: float, cut_at: Optional[float] = None,
+              cancel_event=None) -> int:
     """Mix one note into the two channel buffers; returns 1 if it made a sound."""
     start = note.start
     duration = max(0.01, note.dur)
@@ -222,7 +237,8 @@ def _add_note(left: List[float], right: List[float], note: Note,
 
     if wave is None:
         return _add_psg(left, right, note, zone, rate, volume, pan_left,
-                        pan_right, attack, decay, sustain, release, cut_at)
+                        pan_right, attack, decay, sustain, release, cut_at,
+                        cancel_event)
 
     pcm = wave["pcm"]
     length = len(pcm)
@@ -252,11 +268,15 @@ def _add_note(left: List[float], right: List[float], note: Note,
     index = first
     elapsed = 0.0
     seconds_per_sample = 1.0 / rate
+    checks = 0
 
     # the pan is fixed for the whole note, so fold it into the per-sample
     # amplitude once per block instead of multiplying by it every sample
     stereo = right is not None
     while index < total:
+        if cancel_event is not None and checks % 64 == 0:
+            _check_event(cancel_event)
+        checks += 1
         block = min(BLOCK, total - index)
         here = _level(elapsed, duration, attack, decay, sustain, release)
         later = _level(elapsed + block * seconds_per_sample, duration, attack,
@@ -306,7 +326,7 @@ def _add_note(left: List[float], right: List[float], note: Note,
 def _add_psg(left: List[float], right: List[float], note: Note, zone: nds.Zone,
              rate: int, volume: float, pan_left: float, pan_right: float,
              attack: float, decay: float, sustain: float, release: float,
-             cut_at: Optional[float] = None) -> int:
+             cut_at: Optional[float] = None, cancel_event=None) -> int:
     """A bank slot with no sample behind it: a PSG square, the way the DS makes it.
 
     DS banks mix real "chip" instruments in with the samples, and those are just
@@ -334,7 +354,11 @@ def _add_psg(left: List[float], right: List[float], note: Note, zone: nds.Zone,
     phase = 0.0
     elapsed = 0.0
     seconds_per_sample = 1.0 / rate
+    checks = 0
     while index < total:
+        if cancel_event is not None and checks % 64 == 0:
+            _check_event(cancel_event)
+        checks += 1
         block = min(BLOCK, total - index)
         here = _level(elapsed, duration, attack, decay, sustain, release)
         later = _level(elapsed + block * seconds_per_sample, duration, attack,
@@ -361,6 +385,7 @@ def render_song(song: Song, archive: "nds.Archive", bank_index: int,
                 options: Optional[SampleOptions] = None) -> SampleRender:
     """Render a whole song on the game's own instruments."""
     options = options or SampleOptions()
+    _check_cancelled(options)
     rate = max(8000, int(options.rate))
     bank = Bank(archive, bank_index)
 
@@ -388,6 +413,7 @@ def render_song(song: Song, archive: "nds.Archive", bank_index: int,
 
     played = skipped = synthetic = 0
     for note in notes:
+        _check_cancelled(options)
         zone, wave = bank.zone_for(note.program, note.pitch)
         if zone is None:
             skipped += 1
@@ -396,7 +422,8 @@ def render_song(song: Song, archive: "nds.Archive", bank_index: int,
             skipped += 1
             continue
         made = _add_note(left, right, note, zone, wave, rate, 1.0,
-                         options.max_seconds, cut_at.get(id(note)))
+                         options.max_seconds, cut_at.get(id(note)),
+                         cancel_event=options.cancel_event)
         played += made
         synthetic += 1 if (made and wave is None) else 0
 
@@ -407,7 +434,9 @@ def render_song(song: Song, archive: "nds.Archive", bank_index: int,
     #     sit at a comparable level and neither clips
     channels = [left] if right is None else [left, right]
     for channel in channels:
-        _polish(channel, rate, options.lowpass)
+        _check_cancelled(options)
+        _polish(channel, rate, options.lowpass,
+                cancel_event=options.cancel_event)
     headroom = max((max((abs(value) for value in channel), default=0.0)
                     for channel in channels), default=0.0)
     if headroom > 0.0:
@@ -434,7 +463,7 @@ def render_song(song: Song, archive: "nds.Archive", bank_index: int,
             channel[:] = [value * scale for value in channel]
 
     sounding, held = _voice_stats(notes, cut_at)
-    pcm = _pcm_bytes(channels, rate)
+    pcm = _pcm_bytes(channels, rate, cancel_event=options.cancel_event)
     return SampleRender(pcm=pcm, seconds=seconds, rate=rate,
                         voices=len(tracks), notes_played=played,
                         notes_skipped=skipped, synthetic=synthetic,
@@ -483,18 +512,23 @@ def group_tracks(notes: List[Note]) -> Dict[str, List[Note]]:
     return grouped
 
 
-def _polish(channel: List[float], rate: int, lowpass: bool) -> None:
+def _polish(channel: List[float], rate: int, lowpass: bool,
+            cancel_event=None) -> None:
     """DC block, plus the optional gentle low-pass (the DS's own output is clean)."""
     if lowpass:
         alpha = 2 * math.pi * 11000.0 / rate
         alpha = alpha / (alpha + 1.0)
         previous = 0.0
         for index in range(len(channel)):
+            if cancel_event is not None and index % 4096 == 0:
+                _check_event(cancel_event)
             previous += alpha * (channel[index] - previous)
             channel[index] = previous
     previous_in = 0.0
     previous_out = 0.0
     for index in range(len(channel)):
+        if cancel_event is not None and index % 4096 == 0:
+            _check_event(cancel_event)
         value = channel[index]
         out = value - previous_in + 0.9955 * previous_out
         previous_in = value
@@ -502,7 +536,8 @@ def _polish(channel: List[float], rate: int, lowpass: bool) -> None:
         channel[index] = out
 
 
-def _pcm_bytes(channels: List[List[float]], rate: int) -> bytes:
+def _pcm_bytes(channels: List[List[float]], rate: int,
+               cancel_event=None) -> bytes:
     """16-bit little-endian, dithered off (the source samples are already 16-bit)."""
     import struct
 
@@ -511,11 +546,15 @@ def _pcm_bytes(channels: List[List[float]], rate: int) -> bytes:
         frames = bytearray()
         pack = struct.Struct("<hh").pack
         for index in range(len(left)):
+            if cancel_event is not None and index % 4096 == 0:
+                _check_event(cancel_event)
             frames += pack(_clamp16(left[index]), _clamp16(right[index]))
         return bytes(frames)
     frames = bytearray()
     pack = struct.Struct("<h").pack
-    for value in channels[0]:
+    for index, value in enumerate(channels[0]):
+        if cancel_event is not None and index % 4096 == 0:
+            _check_event(cancel_event)
         frames += pack(_clamp16(value))
     return bytes(frames)
 

@@ -72,7 +72,9 @@ def _wanted_kinds(note: Note, role: str, has_huc: bool,
         return order
     if role == "bass":
         return order                       # the NES triangle is the better bass
-    family = gm.family(note.program)
+    # A DS bank slot is not a GM program. When the importer measured its own
+    # sample, that measured family is the reliable timbre information.
+    family = getattr(note, "envelope", "") or gm.family(note.program)
     if family in RICH_FAMILIES:
         return ["huc"] + [kind for kind in order if kind != "huc"]
     return order
@@ -572,7 +574,9 @@ def arrange(song: Song, channels: List[ChannelSpec], options: Options,
             note.volume = max(1, min(15, int(round(note.volume * (0.45 + 0.55 * note.expression)))))
         note.duty = _duty_for(note)
         if chosen.spec.kind == "huc":
-            note.wave = waves.for_instrument(note.program, note.role, note.pitch)
+            note.wave = waves.for_instrument(
+                note.program, note.role, note.pitch,
+                family=getattr(note, "envelope", ""))
         note.pan = _pan_for(note, chosen.spec)
         if drum:
             note.volume = max(6, note.volume)

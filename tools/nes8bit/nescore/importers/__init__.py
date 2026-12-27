@@ -34,7 +34,8 @@ def _load_builtin() -> None:
             ("midi", _import_midi),
             ("vgm", _import_vgm),
             ("gym", _import_gym),
-            ("nds", _import_ds)):
+            ("nds", _import_ds),
+            ("rom", _import_rom)):
         try:
             loader()
         except Exception as exc:      # a broken importer must not kill the tool
@@ -59,6 +60,11 @@ def _import_gym():
 def _import_ds():
     from . import ds            # noqa: F401
     return ds
+
+
+def _import_rom():
+    from . import rom           # noqa: F401
+    return rom
 
 
 def available() -> List[Tuple[str, str]]:
@@ -109,6 +115,7 @@ def find_for(path: str) -> Callable:
         "vgm": "vgm", "vgz": "vgm", "vgm.gz": "vgm",
         "gym": "gym", "gym.gz": "gym",
         "nds": "nds", "sdat": "nds", "sseq": "nds",
+        "nes": "rom", "nsf": "rom", "gen": "rom", "md": "rom", "bin": "rom",
     }
     name = candidates.get(extension)
     if name and name in _REGISTRY:
@@ -131,8 +138,9 @@ def module_of(importer):
 def catalogue(path: str, length: bool = False):
     """List the songs a file holds, when its format has more than one.
 
-    Only DS archives can answer; everything else returns None, which is the
-    answer the song browser needs ("this file has no songs to choose"). With
+    DS archives and ROMs with embedded logs can answer; everything else returns
+    None, which is the answer the song browser needs ("this file has no songs to
+    choose"). With
     ``length`` the archive also decodes every sequence to say how long each song
     is — the window asks for that, because a list of internal names alone does
     not tell anyone which one is the tune they mean.
@@ -217,6 +225,8 @@ def _sniff(path: str):
         return "nds"
     if head[:3] == b"GYM":
         return "gym"
+    if head[:4] == b"NES\x1a" or head[:5] == b"NESM\x1a":
+        return "rom"
     if head[:2] == b"\x1f\x8b":       # gzip: peek inside
         try:
             import gzip

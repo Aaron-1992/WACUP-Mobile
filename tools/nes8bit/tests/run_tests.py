@@ -11,6 +11,7 @@ import os
 import struct
 import sys
 import tempfile
+import threading
 import wave
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -27,7 +28,7 @@ from nescore import arrange as arrange_module             # noqa: E402
 from nescore.arrange import Options, arrange               # noqa: E402
 from nescore.cli import main                               # noqa: E402
 from nescore.render import (RenderOptions, render, render_channel,   # noqa: E402
-                            write_wav)
+                            write_wav, Cancelled as RenderCancelled)
 from nescore.model import Note, Song                      # noqa: E402
 from nescore.vgmout import write_vgm                       # noqa: E402
 
@@ -40,6 +41,17 @@ def check(label, condition, detail=""):
     else:
         print("  FAIL %s %s" % (label, detail))
         FAILURES.append(label)
+
+
+class _CancelAfter:
+    """Trip after a fixed number of cancellation polls, without timing flakes."""
+
+    def __init__(self, remaining: int):
+        self.remaining = remaining
+
+    def is_set(self) -> bool:
+        self.remaining -= 1
+        return self.remaining <= 0
 
 
 def rms(frames: bytes) -> float:
@@ -87,6 +99,32 @@ def main_test() -> None:
           all(v.role in ("harmony", "counter", "bass") for v in chords),
           str([v.role for v in chords]))
     check("summary explains itself", any("BPM" in line for line in analysis.summary_lines()))
+
+    # DS program changes address bank slots, not General MIDI programs. Use a
+    # measured family when one exists and keep an unknown slot honestly unknown.
+    bank_song = Song(source_format="nds", notes=[Note(
+        start=0.0, dur=1.0, pitch=60, velocity=100, program=80,
+        envelope="strings")])
+    bank_song.programs_are_bank_slots = True
+    bank_analysis = analyze.analyse(bank_song)
+    check("a measured DS sample is named by its measured family",
+          any("Strings sample" in name for name in bank_analysis.instrument_names),
+          str(bank_analysis.instrument_names))
+    unknown_bank_song = Song(source_format="nds", notes=[Note(
+        start=0.0, dur=1.0, pitch=60, velocity=100, program=80)])
+    unknown_bank_song.programs_are_bank_slots = True
+    unknown_analysis = analyze.analyse(unknown_bank_song)
+    check("an unmeasured DS slot is not mislabeled as a GM instrument",
+          unknown_analysis.instrument_names == ["Bank slot 80"],
+          str(unknown_analysis.instrument_names))
+    measured_note = Note(start=0.0, dur=1.0, pitch=60, velocity=100,
+                         program=80, envelope="strings", role="harmony")
+    check("measured bank timbre drives the PC Engine wave choice",
+          arrange_module._wanted_kinds(measured_note, "harmony", True)[0] == "huc",
+          str(arrange_module._wanted_kinds(measured_note, "harmony", True)))
+    check("measured bank timbre also drives the PC Engine waveform",
+          waves_module.for_instrument(80, "harmony", 60, family="strings") == "strings",
+          waves_module.for_instrument(80, "harmony", 60, family="strings"))
 
     print("arranging on a bare NES (4 voices)")
     base_channels = chips.build_channel_set([])
@@ -579,6 +617,19 @@ def main_test() -> None:
     print("instruments have their own envelopes")
     pulse_spec = chips.channel_by_id(all_channels, "pulse1")
 
+    # A single long note must not hide cancellation until the whole note has
+    # rendered. The countdown event makes the checkpoint test deterministic.
+    long_note = Note(start=0.0, dur=2.0, pitch=60, velocity=100,
+                     channel="pulse1")
+    try:
+        render_channel([long_note], pulse_spec,
+                       RenderOptions(rate=8000, cancel_event=_CancelAfter(4)),
+                       16000)
+        inner_cancel = False
+    except RenderCancelled:
+        inner_cancel = True
+    check("cancellation interrupts a long oscillator note", inner_cancel)
+
     def curve(program: int, role: str = "melody"):
         note = Note(start=0.0, dur=1.0, pitch=64, velocity=110, volume=15,
                     duty=0.5, role=role, program=program)
@@ -710,6 +761,100 @@ def main_test() -> None:
           all(30 <= n.pitch <= 90 for n in genesis.notes))
     check("VGM notes have real timing", genesis.duration > 0.5,
           "%.2f" % genesis.duration)
+
+    print("ripping music logs out of raw ROM files")
+    rom_blob = open(synth_vgm, "rb").read()
+    embedded_rom = os.path.join(work, "embedded-genesis.gen")
+    with open(embedded_rom, "wb") as handle:
+        handle.write(b"\0" * 37 + rom_blob + b"\0" * 19)
+    ripped = importers.read_source(embedded_rom)
+    check("a raw ROM can be ripped without a temporary music file",
+          len(ripped.notes) >= 8 and ripped.source_format == "vgm",
+          "%d notes / %s" % (len(ripped.notes), ripped.source_format))
+    check("the rip retains the source log identity",
+          getattr(ripped, "rom_kind", "") == "vgm" and
+          getattr(ripped, "ds_song", "") == "VGM 1",
+          str(getattr(ripped, "rom_kind", "")))
+    rom_catalogue = importers.catalogue(embedded_rom, length=True)
+    check("the ripped ROM gets a song list and a duration",
+          bool(rom_catalogue) and len(rom_catalogue["songs"]) == 1 and
+          rom_catalogue["lengths"][0][0] > 0.5,
+          str(rom_catalogue))
+    ripped_result = convert.convert_file(
+        embedded_rom, convert.Settings(),
+        output_dir=os.path.join(work, "ripped-output"))
+    check("a ripped ROM goes through the normal converter",
+          ripped_result.ok and bool(ripped_result.wav_path), ripped_result.error)
+    check("the original ripped VGM is available beside the WAV",
+          any(name.endswith(".vgm") and os.path.isfile(name)
+              for name in ripped_result.assets),
+          str(ripped_result.assets))
+
+    # GYM and MIDI are real alternate payloads, not just alternate filenames.
+    # Keep them synthetic: no game ROM or copyrighted game music is shipped.
+    gym_path = _write_fake_genesis_gym(os.path.join(work, "fake-genesis.gym"))
+    gym_blob = open(gym_path, "rb").read()
+    midi_blob = _fake_midi_bytes()
+    gym_rom = os.path.join(work, "embedded-gym.gen")
+    with open(gym_rom, "wb") as handle:
+        handle.write(b"ROM" + gym_blob + b"\0" * 11)
+    gym_song = importers.read_source(gym_rom)
+    check("an embedded GYM log is ripped and parsed",
+          gym_song.source_format == "gym" and len(gym_song.notes) >= 8,
+          "%s / %d notes" % (gym_song.source_format, len(gym_song.notes)))
+    gym_assets = importers.extract_assets(
+        gym_rom, os.path.join(work, "gym-sidecar"), "gym-song")
+    check("the original GYM payload is exported as a sidecar",
+          len(gym_assets) == 1 and gym_assets[0].endswith(".gym") and
+          open(gym_assets[0], "rb").read() == gym_blob,
+          str(gym_assets))
+
+    midi_rom = os.path.join(work, "embedded-midi.nes")
+    with open(midi_rom, "wb") as handle:
+        handle.write(b"NES\x1a" + midi_blob + b"\0" * 7)
+    midi_song = importers.read_source(midi_rom)
+    check("an embedded Standard MIDI log is ripped and parsed",
+          midi_song.source_format == "midi" and len(midi_song.notes) >= 2,
+          "%s / %d notes" % (midi_song.source_format, len(midi_song.notes)))
+    midi_assets = importers.extract_assets(
+        midi_rom, os.path.join(work, "midi-sidecar"), "midi-song")
+    check("the original MIDI payload is exported as a sidecar",
+          len(midi_assets) == 1 and midi_assets[0].endswith(".mid") and
+          open(midi_assets[0], "rb").read() == midi_blob,
+          str(midi_assets))
+
+    # Several logs in one program ROM must remain separately selectable. The
+    # offsets are deliberately different from the scanner's signature order.
+    multi_rom = os.path.join(work, "three-logs.gen")
+    with open(multi_rom, "wb") as handle:
+        handle.write(b"NES\x1a" + rom_blob + b"\0" * 13 + gym_blob +
+                     b"\0" * 17 + midi_blob + b"\0" * 5)
+    multi_catalogue = importers.catalogue(multi_rom, length=True)
+    names = [row[2] for row in (multi_catalogue or {}).get("songs", [])]
+    check("the ROM browser lists VGM, GYM and MIDI logs separately",
+          names == ["VGM 1", "GYM 1", "MIDI 1"], str(names))
+    selected = importers.read_source(
+        multi_rom, convert.Settings(sequence="GYM 1"))
+    check("the song chooser selects the requested embedded log",
+          selected.source_format == "gym" and
+          getattr(selected, "rom_name", "") == "GYM 1",
+          "%s / %s" % (selected.source_format, getattr(selected, "rom_name", "")))
+    selected_assets = importers.extract_assets(
+        multi_rom, os.path.join(work, "multi-sidecar"), "chosen-log")
+    check("choosing a log exports that log, not the first one in the ROM",
+          len(selected_assets) == 1 and
+          open(selected_assets[0], "rb").read() == gym_blob,
+          str(selected_assets))
+
+    driver_rom = os.path.join(work, "driver-only.nes")
+    with open(driver_rom, "wb") as handle:
+        handle.write(b"NES\x1a" + b"\0" * 128)
+    driver_result = convert.convert_file(
+        driver_rom, convert.Settings(),
+        output_dir=os.path.join(work, "driver-output"))
+    check("a driver-only ROM is refused honestly instead of making up notes",
+          not driver_result.ok and "no embedded" in driver_result.error,
+          driver_result.error)
 
     print("Nintendo DS (a ROM built here, because no ROM may be shipped)")
     from nescore import nds                                  # noqa: E402
@@ -1547,6 +1692,15 @@ def recognition_test() -> None:
 
     tone = sampled.render_song(tone_song, tone_archive, 0,
                                sampled.SampleOptions(rate=32768, stereo=True))
+    try:
+        sampled.render_song(
+            tone_song, tone_archive, 0,
+            sampled.SampleOptions(rate=8000, stereo=False,
+                                  cancel_event=_CancelAfter(4)))
+        sampled_inner_cancel = False
+    except sampled.Cancelled:
+        sampled_inner_cancel = True
+    check("cancellation interrupts a long sampled note", sampled_inner_cancel)
     check("nothing is skipped when the bank has the instrument",
           tone.notes_played == 1 and tone.notes_skipped == 0,
           "%d played, %d skipped" % (tone.notes_played, tone.notes_skipped))
@@ -1637,6 +1791,117 @@ def recognition_test() -> None:
     check("the kit plays at the delta channel's rate",
           game_kit is not None and game_kit.rate == samples_module.sample_rate(),
           str(game_kit.rate) if game_kit else "")
+
+    # Closing the window must not turn into a second batch of disk writes.
+    # Cancel at the last stage before the WAV: neither the WAV nor the DS
+    # MIDI/SoundFont sidecars may appear.
+    cancel_dir = os.path.join(work, "cancelled-output")
+    cancel_event = threading.Event()
+
+    def stop_before_write(stage, _fraction):
+        if stage == "Writing the WAV":
+            cancel_event.set()
+
+    cancelled = convert.convert_file(
+        drum_rom, convert.Settings(sequence="BGM_KIT"), output_dir=cancel_dir,
+        progress=stop_before_write, cancel_event=cancel_event)
+    check("closing a conversion writes no WAV or DS sidecars",
+          cancelled.cancelled and not os.path.exists(cancel_dir),
+          "%s / %s" % (cancelled.error, os.listdir(cancel_dir)
+                       if os.path.isdir(cancel_dir) else "no output directory"))
+
+    already_cancelled = threading.Event()
+    already_cancelled.set()
+    cancelled_before_start = convert.convert_file(
+        drum_rom, convert.Settings(sequence="BGM_KIT"),
+        output_dir=os.path.join(work, "cancelled-before-start"),
+        cancel_event=already_cancelled)
+    check("an already-stopped conversion does no work at all",
+          cancelled_before_start.cancelled and
+          not os.path.exists(os.path.join(work, "cancelled-before-start")),
+          cancelled_before_start.error)
+
+    # Reproduce the close race at the actual write boundary. A cancellation
+    # request while the temporary WAV is being written must not replace an
+    # existing good file, and must not leave a hidden partial output behind.
+    atomic_dir = os.path.join(work, "atomic-close")
+    os.makedirs(atomic_dir, exist_ok=True)
+    atomic_target = os.path.join(atomic_dir, "existing.wav")
+    with open(atomic_target, "wb") as handle:
+        handle.write(b"original music")
+    atomic_cancel = threading.Event()
+    write_started = threading.Event()
+    continue_write = threading.Event()
+    atomic_result = []
+    real_fdopen = os.fdopen
+
+    class BlockingFd:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.handle.close()
+
+        def write(self, data):
+            write_started.set()
+            if not continue_write.wait(10):
+                raise RuntimeError("test did not release the write")
+            return self.handle.write(data)
+
+        def __getattr__(self, name):
+            return getattr(self.handle, name)
+
+    def blocking_fdopen(fd, mode):
+        handle = real_fdopen(fd, mode)
+        return BlockingFd(handle) if mode == "wb" else handle
+
+    def atomic_write():
+        atomic_result.append(convert._write_atomic(
+            atomic_target, b"replacement music", atomic_cancel))
+
+    convert.os.fdopen = blocking_fdopen
+    writer = threading.Thread(target=atomic_write)
+    reached_write = False
+    try:
+        writer.start()
+        reached_write = write_started.wait(10)
+        atomic_cancel.set()
+        continue_write.set()
+        writer.join(10)
+    finally:
+        continue_write.set()
+        convert.os.fdopen = real_fdopen
+        if writer.is_alive():
+            writer.join(10)
+    check("the close race reaches the output write", reached_write and
+          not writer.is_alive(), "writer did not finish")
+    with open(atomic_target, "rb") as handle:
+        preserved = handle.read() == b"original music"
+    leftovers = [name for name in os.listdir(atomic_dir)
+                 if name.startswith(".chip8bit-")]
+    check("cancelling during a write preserves the existing WAV",
+          atomic_result == [False] and preserved and not leftovers,
+          "%s / preserved=%s / temp=%s" % (atomic_result, preserved, leftovers))
+
+    sampled_cancel_dir = os.path.join(work, "cancelled-sampled-output")
+    sampled_cancel_event = threading.Event()
+
+    def stop_sampled_before_write(stage, _fraction):
+        if stage == "Writing the WAV":
+            sampled_cancel_event.set()
+
+    sampled_cancelled = convert.convert_file(
+        drum_rom, convert.Settings(sequence="BGM_KIT", samples=True),
+        output_dir=sampled_cancel_dir, progress=stop_sampled_before_write,
+        cancel_event=sampled_cancel_event)
+    check("closing sampled playback also writes nothing further",
+          sampled_cancelled.cancelled and not os.path.exists(sampled_cancel_dir),
+          "%s / %s" % (sampled_cancelled.error,
+                       os.listdir(sampled_cancel_dir)
+                       if os.path.isdir(sampled_cancel_dir) else "no output directory"))
 
     game_result = convert.convert_file(
         drum_rom, convert.Settings(sequence="BGM_KIT"),
@@ -1837,6 +2102,8 @@ def theme_test() -> None:
           sum(look.desktop) < 120 and look.border == 1 and look.rounded == 0,
           "%s / border %d / rounded %d" % (look.desktop, look.border,
                                            look.rounded))
+    check("the one look uses crisp pixel paint",
+          not look.smooth and callable(theme.pixel_icon))
     check("an old settings file cannot change it",
           theme.get("win95") is look and theme.get("amiga") is look)
 
@@ -1866,6 +2133,35 @@ def _write_fake_genesis_vgm(path: str) -> str:
     with open(path, "wb") as handle:
         handle.write(bytes(header) + bytes(data))
     return path
+
+
+def _write_fake_genesis_gym(path: str) -> str:
+    """A small, valid GYM register log with the same notes as the VGM fixture."""
+    data = bytearray(b"GYM" + b"\0" * 9)
+    fnum = {60: 0x2A5, 64: 0x35B, 67: 0x3F0, 72: 0x4EC}
+    for pitch in (60, 64, 67, 72, 60, 64, 67, 72):
+        value = fnum[pitch]
+        data += bytes([0x00, 0x40, 0x20])                 # operator level
+        data += bytes([0x00, 0xA4, ((value >> 8) & 0x07) | 0x20])
+        data += bytes([0x00, 0xA0, value & 0xFF])
+        data += bytes([0x00, 0x28, 0x0F])                 # key on
+        data += bytes([0x01, 0x00, 0x40])                 # wait 0x4000 samples
+    data += bytes([0x00, 0x28, 0x00, 0x03])               # key off, end
+    with open(path, "wb") as handle:
+        handle.write(bytes(data))
+    return path
+
+
+def _fake_midi_bytes() -> bytes:
+    """Two short notes in a format-0 Standard MIDI File."""
+    events = bytearray()
+    for pitch in (60, 67):
+        events += bytes([0x00, 0x90, pitch, 100])
+        events += bytes([0x60, 0x80, pitch, 0])           # 96 ticks at 96 PPQ
+    events += bytes([0x00, 0xFF, 0x2F, 0x00])
+    header = b"MThd" + struct.pack(">IHHH", 6, 0, 1, 96)
+    track = b"MTrk" + struct.pack(">I", len(events)) + bytes(events)
+    return header + track
 
 
 def _sf2_chunks(data: bytes) -> dict:

@@ -1,9 +1,11 @@
 # chip8bit — NES / 8-bit chiptune transcoder
 
-Takes **MIDI files** (and **game music logs**: VGM, VGZ, GYM, **Nintendo DS ROMs**, or a
-`.zip` of them) and re-composes them for the NES sound chip, then renders 8-bit audio.
+Takes **MIDI files** (and **game music logs**: VGM, VGZ, GYM, **Nintendo DS ROMs**,
+or NES/Genesis ROMs containing an embedded VGM/GYM/MIDI log), or a `.zip` of them,
+and re-composes them for the NES sound chip, then renders 8-bit audio.
 
-* **its own window, a tracker desk in dark** — one flat near-black desk, hairline
+* **its own window, a tracker desk in dark pixel art** — one flat near-black desk,
+  crisp pixel lettering and original bitmap icons, hairline
   borders, one mint accent, monospaced text: a pattern page with row numbers down the
   side of every four channels and hex note/instrument/volume columns, channel meters
   across the top and a toolbar under them. No bevels, no skins, one look; no browser,
@@ -61,7 +63,8 @@ hairline borders, no bevels or grooves anywhere.
    file dialog), or drop them straight onto `chip8bit.exe`. MIDI, VGM/VGZ, GYM, a
    Nintendo DS `.nds`/`.sdat` (see below), and `.zip` of any of those. Anything
    else is refused immediately with the reason rather than failing halfway
-   through a batch. *DEMO* queues a tune to play with.
+   through a batch. **F11** toggles fullscreen and restores the window on the
+   next press. *DEMO* queues a tune to play with.
 2. **Pick chips** — the `CHIPS` box lists what each chip adds, and every row is a
    switch; `ALL` and `NONE` in its title line switch the whole set. The first three
    rows are the consoles — `NES` (the plain 2A03, on to start with), `2x NES` (a
@@ -96,7 +99,9 @@ hairline borders, no bevels or grooves anywhere.
 
 The strip under the toolbar shows the analysis of the selected song: the instruments
 it identified, how the tracks were split into voices, and the totals on the right —
-`2980 KEPT · 6 OUT`.
+`2980 KEPT · 6 OUT`. For a DS bank, a measured sample is labelled by its measured
+family (for example, “Strings sample”); an unmeasured program is shown as a bank slot,
+not guessed as a General MIDI instrument.
 
 ### The pattern page
 
@@ -120,18 +125,20 @@ a mock-up:
 
 There used to be three skins — a lavender FastTracker II desk, a Windows 95 bevel
 fest and an Amiga Workbench one — and a `LOOK` button that cycled them. They are
-gone: one dark desk, FamiTracker's layout, and nothing to switch. A settings file
+gone: one dark desk, FamiTracker's layout, crisp pixel lettering and bitmap icons,
+and nothing to switch. A settings file
 from an older build that still says `"look": "win95"` is read and the key ignored, so
 an upgrade cannot put the bevels back on screen.
 
-The same pass is what stopped the stutter. A frame used to be repainted sixty times
+The same pass keeps the desk responsive. A frame used to be repainted sixty times
 a second whether or not anything had changed, the pattern page walked every note of
 the song three times per frame, and every scrollbar built a font object per draw. Now
 the pattern rows, the channel meters and every repeated string are rendered once and
 kept, the window only repaints when something actually happened (or while music plays
 or a batch runs), and the garbage collector is left alone long enough that it no
-longer stops the window mid-frame. On a three-minute, 1890-note file a frame went
-from 19 ms to about 4 ms, with no frame over 16 ms in a 600-frame run.
+longer stops the window mid-frame. The self-test checks the redraw gate and measures
+the cached and rebuilt frames it draws; target-hardware performance still depends on
+the machine running the window.
 
 Everything happens on your machine; nothing is uploaded and no port is opened.
 
@@ -235,6 +242,29 @@ second NES APU uses the spec's dual-chip bit (bit 30 of the clock value, bit 7 o
 the register address), and the PC Engine is the HuC6280 command `0xB9` with its
 clock at header offset `0xA4` — including the 32-step wave upload, which is what
 a real driver writes. Only the VRC6/MMC5/FDS/N163 still cannot be logged.
+
+## NES and Genesis ROM ripping
+
+A raw `.nes`, `.nsf`, `.gen`, `.md` or `.bin` file is executable game code, not a
+universal music container. The ROM importer scans it **in memory** for complete
+VGM, GYM and Standard MIDI logs, reads the selected log through the normal
+importer, and can write that original log beside the converted WAV as a ripped
+sidecar. The song browser lists the embedded logs and their durations.
+
+If no such log is present, the conversion says **“no embedded VGM/GYM/MIDI music
+log was found”** and produces no notes. A custom NES/Genesis audio driver is not
+silently guessed at or replaced with a synthetic tune. Support for a driver-based
+ROM needs game-specific driver analysis; it is not claimed by this importer.
+
+Closing the window or pressing **STOP** during a batch cancels further conversion
+work. Cancellation is checked before rendering and before output writes, so a
+closed window does not keep writing the remaining files or DS/ROM sidecars.
+
+**Keep ROMs private.** The repository ignores NES/Genesis `.nes`, `.gen` and
+`.bin` files, and keeps ROMs in `game-files/` or `roms/` out of the tree. A `.md`
+ROM must be kept in one of those ROM directories because `.md` is also used for
+ordinary documentation. Ignore rules do **not** remove files already committed or
+copied into Git history; audit history before publishing.
 
 ## Nintendo DS ROMs
 

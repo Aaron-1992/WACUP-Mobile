@@ -44,13 +44,32 @@ class Voice:
     chord_tone: bool = False
     salience: float = 0.0
     scores: Dict[str, float] = field(default_factory=dict)
+    bank_slots: bool = False       # DS program numbers are slots, not GM programs
+
+    def _measured_families(self) -> List[str]:
+        return sorted({getattr(note, "envelope", "") for note in self.notes
+                       if getattr(note, "envelope", "")})
 
     @property
     def instrument(self) -> str:
+        if self.role == "drum":
+            return "Drums"
+        if self.bank_slots:
+            families = self._measured_families()
+            if len(families) == 1:
+                return "%s sample" % families[0].replace("_", " ").title()
+            if len(families) > 1:
+                return "Mixed bank samples"
+            # A slot number says nothing about a General MIDI instrument. Keep
+            # the uncertainty visible instead of inventing a plausible name.
+            return "Bank slot %d" % self.program
         return gm.name(self.program)
 
     @property
     def family(self) -> str:
+        if self.bank_slots:
+            families = self._measured_families()
+            return families[0] if len(families) == 1 else "mixed"
         return gm.family(self.program)
 
     def summary(self) -> str:
@@ -312,7 +331,8 @@ def analyse(song: Song) -> Analysis:
         if notes and notes[0].role == "drum":
             percussion = True
             voice = Voice(id=len(voices), part=part, notes=sorted(notes, key=lambda n: n.start),
-                          track_name=notes[0].track_name, role="drum", program=0)
+                          track_name=notes[0].track_name, role="drum", program=0,
+                          bank_slots=bank_slots)
             voices.append(voice)
             continue
 
@@ -329,7 +349,8 @@ def analyse(song: Song) -> Analysis:
 
         for index, line in enumerate(_split_part(notes)):
             voice = Voice(id=len(voices), part=part, notes=line,
-                          track_name=track_name, program=program)
+                          track_name=track_name, program=program,
+                          bank_slots=bank_slots)
             features = _features(line, index)
             voice.register = features["register"]
             voice.span = features["span"]

@@ -8,6 +8,9 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.io.Writer;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -219,16 +222,51 @@ public final class Playlist {
     // ---------------------------------------------------------------- writing
 
     public void write(File file) throws IOException {
-        Writer out = new OutputStreamWriter(new FileOutputStream(file), "UTF-8");
+        if (file == null) throw new IOException("No playlist destination");
+        File destination = file.getAbsoluteFile();
+        File parent = destination.getParentFile();
+        if (parent == null || !parent.isDirectory()) {
+            throw new IOException("Playlist folder does not exist: " + parent);
+        }
+
+        // Never truncate the only good playlist before the replacement is ready.
+        // A crash or a close during writing leaves either the old complete file
+        // or the new complete file, never a half-written .m3u.
+        File temporary = File.createTempFile("playlist-", ".tmp", parent);
+        boolean installed = false;
         try {
-            out.write("#EXTM3U\n");
-            for (Track t : tracks) {
-                long seconds = t.durationMs > 0 ? t.durationMs / 1000L : -1L;
-                out.write("#EXTINF:" + seconds + "," + t.title + "\n");
-                out.write(t.file.getAbsolutePath() + "\n");
+            FileOutputStream stream = new FileOutputStream(temporary);
+            try {
+                Writer out = new OutputStreamWriter(stream, "UTF-8");
+                try {
+                    out.write("#EXTM3U\n");
+                    for (Track t : tracks) {
+                        long seconds = t.durationMs > 0 ? t.durationMs / 1000L : -1L;
+                        out.write("#EXTINF:" + seconds + "," + t.title + "\n");
+                        out.write(t.file.getAbsolutePath() + "\n");
+                    }
+                    out.flush();
+                    stream.getFD().sync();
+                } finally {
+                    out.close();
+                }
+            } finally {
+                stream.close();
             }
+
+            try {
+                Files.move(temporary.toPath(), destination.toPath(),
+                        StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException unsupported) {
+                // Some Android filesystems only support a plain rename. This is
+                // still a rename of a complete file, not a truncating write.
+                Files.move(temporary.toPath(), destination.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING);
+            }
+            installed = true;
         } finally {
-            out.close();
+            if (!installed && temporary.exists()) temporary.delete();
         }
     }
 

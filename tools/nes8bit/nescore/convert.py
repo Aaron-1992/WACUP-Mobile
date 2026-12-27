@@ -5,11 +5,13 @@ self tests cover the same code the user actually runs.
 """
 
 import os
+import tempfile
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 from . import analyze, chips, importers, mix, sampled, samples
 from .arrange import Options, Stats, arrange
+from . import render as render_module
 from .render import RenderOptions, render, wav_bytes
 from .vgmout import write_vgm
 
@@ -119,6 +121,39 @@ class Result:
     advice: List[str] = field(default_factory=list)        # why it may sound odd
     samples_mode: bool = False      # rendered on the game's samples, not a chip
     drum_source: str = ""           # which kit the drums came from
+    cancelled: bool = False         # stopped by the window; no more files follow
+
+
+def _write_atomic(path: str, data: bytes, cancel_event=None) -> bool:
+    """Write a complete output without truncating an existing file.
+
+    The destination is replaced only after the temporary file has been written
+    and closed. If STOP/close wins while the write is in progress, the temporary
+    file is removed and the old destination is left untouched. Returns False when
+    cancellation prevented the replacement.
+    """
+    if cancel_event is not None and cancel_event.is_set():
+        return False
+    directory = os.path.dirname(os.path.abspath(path))
+    os.makedirs(directory, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(
+        prefix=".chip8bit-", suffix=".tmp", dir=directory)
+    installed = False
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+        if cancel_event is not None and cancel_event.is_set():
+            return False
+        os.replace(temporary, path)
+        installed = True
+        return True
+    finally:
+        if not installed:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
 
 
 def output_name(source: str, settings: Settings, label: str = "") -> str:
@@ -149,7 +184,8 @@ def convert_file(source: str, settings: Settings,
                  output_path: Optional[str] = None,
                  keep_in_memory: bool = False,
                  progress=None,
-                 output_dir: Optional[str] = None) -> Result:
+                 output_dir: Optional[str] = None,
+                 cancel_event=None) -> Result:
     """Import, arrange, render, and write the result. Never raises for bad input.
 
     ``progress`` is called as progress(stage, fraction) so a window can show what
@@ -166,6 +202,18 @@ def convert_file(source: str, settings: Settings,
 
     started = time.time()
     result = Result(name=os.path.basename(source))
+
+    def cancelled():
+        return cancel_event is not None and cancel_event.is_set()
+
+    def stopped():
+        result.ok = False
+        result.cancelled = True
+        result.error = "Conversion stopped"
+        return result
+
+    if cancelled():
+        return stopped()
     report("Reading", 0.05)
 
     try:
@@ -174,6 +222,8 @@ def convert_file(source: str, settings: Settings,
         result.ok = False
         result.error = "%s: %s" % (type(error).__name__, error)
         return result
+    if cancelled():
+        return stopped()
 
     result.warnings = list(song.warnings)
     result.song = getattr(song, "ds_song", "")
@@ -191,19 +241,14 @@ def convert_file(source: str, settings: Settings,
     if label:
         stem = "%s %s" % (stem, _plain_name(label))
 
-    # A source that carries its own instruments (a DS ROM) also hands over the
-    # MIDI and SoundFont it was described by, so the same music can be played
-    # anywhere. Nothing is bundled: these come from the file that was opened.
-    try:
-        result.assets = importers.extract_assets(source, directory, stem)
-    except Exception as error:
-        result.warnings.append("could not write the source MIDI/SoundFont: %s" % error)
     result.source_format = song.source_format
     result.source_notes = len(song.notes)
     if not song.notes:
         result.ok = False
         result.error = "; ".join(song.warnings) or "no notes found in this file"
         return result
+    if cancelled():
+        return stopped()
 
     report("Reading the music", 0.15)
     analysis = analyze.analyse(song)
@@ -212,7 +257,8 @@ def convert_file(source: str, settings: Settings,
 
     if settings.samples:
         return _convert_samples(source, song, analysis, settings, result, target,
-                                keep_in_memory, report, started)
+                                keep_in_memory, report, started, directory, stem,
+                                cancel_event)
 
     report("Arranging for the chip", 0.3)
     channels = settings.channels()
@@ -221,8 +267,12 @@ def convert_file(source: str, settings: Settings,
         result.error = ("no chip is switched on — a console has to be on to "
                         "play the music")
         return result
+    if cancelled():
+        return stopped()
     notes, stats = arrange(song, channels, settings.arrange_options(),
                            analysis=analysis)
+    if cancelled():
+        return stopped()
     if not notes:
         result.ok = False
         result.error = "nothing survived arrangement (is the file empty?)"
@@ -234,15 +284,25 @@ def convert_file(source: str, settings: Settings,
 
     report("Choosing the drums", 0.4)
     render_options = settings.render_options()
+    render_options.cancel_event = cancel_event
     render_options.drum_kit, result.drum_source = drum_kit(
         source, notes, sampled_drums=settings.sampled_drums,
         builtin_drums=settings.builtin_drums)
 
+    if cancelled():
+        return stopped()
     report("Rendering %d notes" % len(notes), 0.45)
-    pcm, stems, duration = render(notes, channels, render_options, grouped)
+    try:
+        pcm, stems, duration = render(notes, channels, render_options, grouped)
+    except render_module.Cancelled:
+        return stopped()
+    if cancelled():
+        return stopped()
     result.stems = stems
     report("Writing the WAV", 0.9)
     audio = wav_bytes(pcm, render_options)
+    if cancelled():
+        return stopped()
 
     if directory:
         os.makedirs(directory, exist_ok=True)
@@ -251,13 +311,19 @@ def convert_file(source: str, settings: Settings,
         result.wav_bytes = audio
     else:
         try:
-            with open(target, "wb") as handle:
-                handle.write(audio)
+            if not _write_atomic(target, audio, cancel_event):
+                return stopped()
         except OSError as error:
             result.ok = False
             result.error = "could not write %s (%s)" % (target, error)
             return result
     result.wav_path = target
+
+    if cancelled():
+        # The current WAV is complete. Do not turn closing the window into a
+        # second wave of VGM/MIDI/SoundFont writes.
+        result.cancelled = True
+        return result
 
     if settings.export_vgm:
         vgm_target = os.path.splitext(target)[0] + ".vgm"
@@ -268,6 +334,15 @@ def convert_file(source: str, settings: Settings,
             result.warnings.extend(messages)
         except Exception as error:
             result.warnings.append("VGM export failed: %s" % error)
+
+    # A source that carries its own instruments also hands over the MIDI and
+    # SoundFont it was described by. Nothing is bundled: these come from the
+    # file the user opened, and they are written only after the render finished.
+    if not cancelled():
+        try:
+            result.assets = importers.extract_assets(source, directory, stem)
+        except Exception as error:
+            result.warnings.append("could not write the source MIDI/SoundFont: %s" % error)
 
     result.notes = notes
     result.tempo = float(getattr(analysis, "tempo", 0.0) or 120.0)
@@ -347,7 +422,8 @@ def _retarget_drums(notes, kit: "samples.Kit") -> None:
 
 def _convert_samples(source: str, song, analysis, settings: "Settings",
                      result: Result, target: str, keep_in_memory: bool,
-                     report, started: float) -> Result:
+                     report, started: float, directory: str, stem: str,
+                     cancel_event=None) -> Result:
     """Render the song on the archive's own instruments instead of a chip.
 
     This is the answer to "it sounds nothing like the song": nothing is
@@ -358,6 +434,17 @@ def _convert_samples(source: str, song, analysis, settings: "Settings",
 
     from .render import RenderOptions, wav_bytes
 
+    def cancelled():
+        return cancel_event is not None and cancel_event.is_set()
+
+    def stopped():
+        result.ok = False
+        result.cancelled = True
+        result.error = "Conversion stopped"
+        return result
+
+    if cancelled():
+        return stopped()
     carrying = importers.bank_of(source)
     if carrying is None:
         result.ok = False
@@ -368,8 +455,14 @@ def _convert_samples(source: str, song, analysis, settings: "Settings",
     archive, bank_index = carrying
 
     options = settings.sample_options()
+    options.cancel_event = cancel_event
     report("Playing the game's own instruments", 0.45)
-    rendered = sampled.render_song(song, archive, bank_index, options)
+    try:
+        rendered = sampled.render_song(song, archive, bank_index, options)
+    except sampled.Cancelled:
+        return stopped()
+    if cancelled():
+        return stopped()
     if not rendered.notes_played:
         result.ok = False
         result.error = ("none of this song's instruments could be found in the "
@@ -382,15 +475,16 @@ def _convert_samples(source: str, song, analysis, settings: "Settings",
                                 equalise=False, echo=False, limit=False,
                                 compress=False)
     audio = wav_bytes(rendered.pcm, wav_options)
-    directory = os.path.dirname(target)
+    if cancelled():
+        return stopped()
     if directory:
         os.makedirs(directory, exist_ok=True)
     if keep_in_memory:
         result.wav_bytes = audio
     else:
         try:
-            with open(target, "wb") as handle:
-                handle.write(audio)
+            if not _write_atomic(target, audio, cancel_event):
+                return stopped()
         except OSError as error:
             result.ok = False
             result.error = "could not write %s (%s)" % (target, error)
@@ -401,6 +495,13 @@ def _convert_samples(source: str, song, analysis, settings: "Settings",
     for note in song.notes:
         note.channel = "trk %02d" % (int(note.part) + 1)
     result.wav_path = target
+    if cancelled():
+        result.cancelled = True
+        return result
+    try:
+        result.assets = importers.extract_assets(source, directory, stem)
+    except Exception as error:
+        result.warnings.append("could not write the source MIDI/SoundFont: %s" % error)
     result.notes = song.notes
     result.tempo = float(getattr(analysis, "tempo", 0.0) or 120.0)
     result.kept = rendered.notes_played

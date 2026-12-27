@@ -253,7 +253,11 @@ class GenesisTracker:
 # -------------------------------------------------------------------- parsing
 
 def read(path: str) -> Song:
-    data = _open(path)
+    return read_bytes(_open(path), path)
+
+
+def read_bytes(data: bytes, path: str = "") -> Song:
+    """Read a VGM already held in memory (also used by the ROM ripper)."""
     song = Song(source_format="vgm", source_path=path)
 
     if data[:4] != b"Vgm ":
@@ -267,8 +271,18 @@ def read(path: str) -> Song:
 
     ym_clock = u32(0x2C)
     psg_clock = u32(0x0C)
-    data_offset = u32(0x34) or 0x40
-    if data_offset < 0x40:
+    # VGM 1.50+ stores this offset relative to the 0x34 field itself.
+    # Before 1.50 the command stream starts at 0x40. Keep the old absolute
+    # fallback as a courtesy to logs written by early tools.
+    version = u32(0x08)
+    relative = u32(0x34)
+    if version < 0x00000150:
+        data_offset = 0x40
+    else:
+        data_offset = 0x34 + relative if relative else 0x40
+    if data_offset < 0x40 or data_offset >= len(data):
+        data_offset = relative or 0x40
+    if data_offset < 0x40 or data_offset >= len(data):
         data_offset = 0x40
 
     tracker = GenesisTracker(ym_clock, psg_clock)

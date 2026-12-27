@@ -116,15 +116,19 @@ def for_duty(duty: float) -> str:
     return "square75"
 
 
-def for_instrument(program: int, role: str = "melody", pitch: int = 60) -> str:
+def for_instrument(program: int, role: str = "melody", pitch: int = 60,
+                   family: str = "") -> str:
     """Which wave this note's instrument would have been given.
+
+    ``family`` is an optional measured timbre from a DS bank. A bank slot is not
+    a General MIDI program, so the measured family must win when it is available.
 
     Two rules on top of the family table, both of them things a PC Engine
     composer does by hand: a lead follows the pulse duty the MIDI asked for, and
     a part three octaves up gets a simpler wave, because a bright wave up there is
     aliasing and hiss rather than brightness.
     """
-    family = gm.family(program)
+    family = family or gm.family(program)
     if role == "bass":
         return "bass"
     if family == "lead":

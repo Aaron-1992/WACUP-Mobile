@@ -15,6 +15,9 @@ ci/
 *.sbnk
 *.swar
 *.nsf
+*.nes
+*.gen
+*.bin
 *.spc
 *.gbs
 *.gym
@@ -31,3 +34,10 @@ ci/
 *.wav
 *.sf2
 game-files/
+
+# A .md file can be a Genesis ROM or ordinary Markdown documentation. Do not
+# ignore every *.md file; keep ROMs in one of these ignored directories instead.
+roms/
+ROMs/
+tools/nes8bit/roms/
+tools/nes8bit/tests/roms/

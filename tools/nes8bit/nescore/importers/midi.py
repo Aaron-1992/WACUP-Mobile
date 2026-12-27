@@ -164,8 +164,11 @@ def _tick_converter(changes, division: int):
 
 def read(path: str) -> Song:
     with open(path, "rb") as handle:
-        data = handle.read()
+        return read_bytes(handle.read(), path)
 
+
+def read_bytes(data: bytes, path: str = "") -> Song:
+    """Read a Standard MIDI File already held in memory."""
     if data[:4] == b"RIFF":
         data = _rmid_to_smf(data)
 
