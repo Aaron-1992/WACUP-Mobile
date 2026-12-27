@@ -370,8 +370,8 @@ void layout(NativeApp& state) {
                    124 + row * 30, box_width, 25, TRUE);
     }
     for (std::size_t index = 0; index < state.group_boxes.size(); ++index) {
-        const int column = index / 5;
-        const int row = index % 5;
+        const int column = static_cast<int>(index) / 5;
+        const int row = static_cast<int>(index) % 5;
         const int box_width = (right_width - gap) / 2;
         MoveWindow(state.group_boxes[index], right_x + column * (box_width + gap),
                    124 + row * 30, box_width, 25, TRUE);
@@ -523,7 +523,7 @@ int run_native_ui() {
     window_class.cbSize = sizeof(window_class);
     window_class.lpfnWndProc = window_proc;
     window_class.hInstance = GetModuleHandleW(nullptr);
-    window_class.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    window_class.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
     window_class.hbrBackground = state.background;
     window_class.lpszClassName = class_name;
     RegisterClassExW(&window_class);
