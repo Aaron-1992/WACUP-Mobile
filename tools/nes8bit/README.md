@@ -4,6 +4,15 @@ Takes **MIDI files** (and **game music logs**: VGM, VGZ, GYM, **Nintendo DS ROMs
 or NES/Genesis ROMs containing an embedded VGM/GYM/MIDI log), or a `.zip` of them,
 and re-composes them for the NES sound chip, then renders 8-bit audio.
 
+## Native C++ workspace
+
+The from-scratch C++17/Win32 workspace is in [`cpp/`](cpp/README.md). It provides
+a dark native interface, output chip groups, per-source-MIDI-channel selection,
+important-part preservation, independent channel levels, cancellation, and atomic
+WAV writes. Its standalone converter currently reads Standard MIDI Files; this
+Python application remains available for the other import workflows while those
+readers are ported. No Python runtime is needed for native MIDI conversion.
+
 * **its own window, a tracker desk in dark pixel art** — one flat near-black desk,
   crisp pixel lettering and original bitmap icons, hairline
   borders, one mint accent, monospaced text: a pattern page with row numbers down the
