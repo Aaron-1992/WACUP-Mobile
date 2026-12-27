@@ -203,6 +203,7 @@ jobs:
       - name: Save the native compiler log for accessible diagnostics
         if: failure()
         shell: bash
+        working-directory: .
         run: |
           mkdir -p ci
           cp tools/nes8bit/cpp/native-build.log ci/native-last-failure.log
